@@ -180,7 +180,7 @@ def local_json(port, route, token=None):
     req = request.Request(f"http://127.0.0.1:{port}{route}", headers=headers)
     opener = request.build_opener(request.ProxyHandler({}), NoRedirect())
     try:
-        with opener.open(req, timeout=3) as response:
+        with opener.open(req, timeout=15 if route == "/api/health" else 3) as response:
             return json.loads(response.read(65537))
     except (OSError, ValueError):
         return None

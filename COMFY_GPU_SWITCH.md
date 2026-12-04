@@ -1,0 +1,34 @@
+# Local Comfy GPU selection
+
+The zsh functions `gpu intel` and `gpu nvidia` select the local Comfy
+renderer used by Video Queue. `gpu status` checks the selected endpoint.
+Intel listens on loopback at port 8189 and NVIDIA defaults to loopback on
+8188. Set `COMFY_HOST` explicitly when selecting NVIDIA if it needs
+a different bind address.
+
+Both services use the Video Queue `COMFY_ROOT` input and output directories.
+Intel uses its own Python environment, temp directory, user directory and
+database. The switch stores the canonical `COMFY_BASE_URL` in the Video Queue
+user service environment. A preexisting GPU selector file is used only if
+that environment has no URL.
+
+Before switching, stop any secondary Video Queue instance on port 8586 and
+quiesce direct Comfy clients. Pause the managed Video Queue worker without a
+deadline and pause global GPU admission. Wait for active work to finish and
+any GPU owner to release its lease. End any gaming hold using its controls.
+Run the switch once these conditions are met. The switch checks aggregate
+status, stops the old renderer before starting the target, verifies the
+target's primary device, and preserves both pauses. Restore the pauses through
+their original controls after verifying the result.
+
+If Video Queue is offline, `comfy` can recognize an already healthy selected
+worker. Starting or replacing a worker requires live hold and ownership
+checks. If an interruption leaves the launcher unable to verify rollback,
+inspect service state before reopening admissions.
+
+Local `upp` and `imgen` wrappers can call `_vq_comfy_config` from
+`80-video-queue.zsh` to obtain the canonical root and selected URL. The
+machine-local wrappers are outside this repository change.
+
+Run the CPU-only launcher tests with
+`python3 -m unittest discover -s tests`.

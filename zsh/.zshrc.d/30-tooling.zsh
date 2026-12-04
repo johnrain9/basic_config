@@ -1,75 +1,41 @@
-# ComfyUI helper.
+# Bare comfy starts or verifies the selected ComfyUI user service.
+# An unset backend defaults to NVIDIA on port 8188.
 comfy() {
-  local comfy_dir
-  comfy_dir="$(dot_repo_dir ComfyUI)" || {
-    echo "Repo not found: ComfyUI"
-    return 1
-  }
-
-  local comfy_venv="$comfy_dir/venv/bin/activate"
-  local comfy_port="${COMFY_PORT:-8188}"
-  local comfy_host="${COMFY_HOST:-0.0.0.0}"
-  local comfy_pidfile="$comfy_dir/.comfy.pid"
-  local comfy_log="$comfy_dir/user/comfy-launch.log"
-  local cmd="${1:-restart}"
-
-  _comfy_find_pids() {
-    pgrep -af "main.py --listen .* --port $comfy_port" | awk '$0 !~ /pgrep -af/ {print $1}'
-  }
-
-  _comfy_stop() {
-    if [[ -f "$comfy_pidfile" ]]; then
-      local pid
-      pid="$(cat "$comfy_pidfile" 2>/dev/null)"
-      if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-        kill "$pid" 2>/dev/null
-        sleep 1
-      fi
-      rm -f "$comfy_pidfile"
-    fi
-
-    local pids
-    pids="$(_comfy_find_pids)"
-    if [[ -n "$pids" ]]; then
-      echo "$pids" | xargs -r kill 2>/dev/null || true
-      sleep 1
-      pids="$(_comfy_find_pids)"
-      if [[ -n "$pids" ]]; then
-        echo "$pids" | xargs -r kill -9 2>/dev/null || true
-      fi
-    fi
-  }
-
-  case "$cmd" in
+  local comfy_dir tooling_dir backend
+  comfy_dir="$(dot_repo_dir ComfyUI)" || return 1
+  tooling_dir="$(dot_repo_dir basic_config)" || return 1
+  backend="$(python3 "$tooling_dir/scripts/gpu_backend.py" name)" || return 1
+  case "${1:-start}" in
     start|restart)
-      _comfy_stop
-      (
-        cd "$comfy_dir" || exit 1
-        source "$comfy_venv"
-        nohup python main.py --listen "$comfy_host" --port "$comfy_port" >"$comfy_log" 2>&1 &
-        echo $! >"$comfy_pidfile"
-      )
-      echo "ComfyUI ${cmd}ed on http://$comfy_host:$comfy_port"
-      echo "Log: $comfy_log"
+      python3 "$tooling_dir/scripts/gpu_backend.py" use "$backend" --repo "$comfy_dir"
       ;;
-    stop)
-      _comfy_stop
-      echo "ComfyUI stopped"
-      ;;
-    status)
-      if [[ -f "$comfy_pidfile" ]] && kill -0 "$(cat "$comfy_pidfile" 2>/dev/null)" 2>/dev/null; then
-        echo "ComfyUI running (pid $(cat "$comfy_pidfile")) on http://$comfy_host:$comfy_port"
-      elif [[ -n "$(_comfy_find_pids)" ]]; then
-        echo "ComfyUI running on port $comfy_port (orphan pid(s): $(_comfy_find_pids | tr '\n' ' '))"
-      else
-        echo "ComfyUI is not running"
-      fi
-      ;;
-    logs)
-      tail -n 80 "$comfy_log"
+    status|logs|events)
+      local port=8188
+      [[ "$backend" == intel ]] && port=8189
+      python3 "$tooling_dir/scripts/comfy_service.py" "$1" --port "$port"
       ;;
     *)
-      echo "Usage: comfy {start|restart|stop|status|logs}"
+      echo "usage: comfy [start|restart|status|logs|events]" >&2
+      return 1
+      ;;
+  esac
+}
+
+# Persist nvidia or intel, then start that Comfy and point Video Queue at it.
+gpu() {
+  local tooling_dir comfy_dir
+  tooling_dir="$(dot_repo_dir basic_config)" || return 1
+  case "${1:-status}" in
+    status)
+      python3 "$tooling_dir/scripts/gpu_backend.py" status
+      ;;
+    intel|nvidia)
+      comfy_dir="$(dot_repo_dir ComfyUI)" || return 1
+      python3 "$tooling_dir/scripts/gpu_backend.py" use "$1" \
+        --repo "$comfy_dir"
+      ;;
+    *)
+      echo "usage: gpu [status|intel|nvidia]" >&2
       return 1
       ;;
   esac

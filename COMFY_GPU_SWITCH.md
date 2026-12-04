@@ -34,6 +34,8 @@ status, stops the old renderer before starting the target, verifies the
 target's primary device, and preserves both pauses. Restore the pauses through
 their original controls after verifying the result.
 
+If the selected worker is already starting or restarting, `comfy` waits up to
+three minutes for its GPU to respond. This also works while VQ owns the GPU.
 If Video Queue is offline, `comfy` can recognize an already healthy selected
 worker. Starting or replacing a worker requires live hold and ownership
 checks. If an interruption leaves the launcher unable to verify rollback,

@@ -247,6 +247,14 @@ def active(profile):
     return systemctl("is-active", "--quiet", unit(profile))
 
 
+def unit_in_transition(chosen):
+    result = subprocess.run(
+        ["systemctl", "--user", "show", unit(chosen), "--property=ActiveState", "--value"],
+        capture_output=True, text=True, timeout=5,
+    )
+    return result.returncode == 0 and result.stdout.strip() in {"activating", "deactivating", "reloading"}
+
+
 def unit_path(profile):
     return Path.home() / ".config/systemd/user" / unit(profile)
 
@@ -267,10 +275,10 @@ def ensure_private_dirs(chosen):
             path.chmod(0o700)
 
 
-def wait_device(chosen, timeout=180):
+def wait_device(chosen, timeout=180, *, require_idle=True):
     until = time.monotonic() + timeout
     while time.monotonic() < until:
-        if active(chosen) and device_verified(chosen) and idle(chosen["port"]):
+        if active(chosen) and device_verified(chosen) and (not require_idle or idle(chosen["port"])):
             return True
         time.sleep(1)
     return False
@@ -292,10 +300,21 @@ def use(name, repo, host):
         queue_values = env_values(service_env_path())
         configured = queue_values.get("COMFY_BASE_URL", "http://127.0.0.1:8188")
         old = profile("intel" if name == "nvidia" else "nvidia", repo)
-        if (configured.rstrip("/") == url and unit_matches(chosen, repo, host) and active(chosen)
-                and device_verified(chosen) and not listening(old["port"])):
-            print(f"GPU backend {name} is already running at {url}.")
-            return
+        if (configured.rstrip("/") == url and unit_matches(chosen, repo, host)
+                and not listening(old["port"])):
+            running = active(chosen)
+            if running and device_verified(chosen):
+                print(f"GPU backend {name} is already running at {url}.")
+                return
+            # A systemctl restart continues even if the caller interrupts its wait.
+            # Follow that existing job without stopping VQ or requiring an idle GPU.
+            if running or unit_in_transition(chosen):
+                print(f"Waiting for the selected {name} Comfy service at {url} ...", flush=True)
+                if wait_device(chosen, require_idle=False):
+                    print(f"GPU backend {name} is ready at {url}.")
+                    return
+                raise SwitchError(f"The selected {name} Comfy service did not become ready at {url}"
+                                  " within 180 seconds. Check gpu status.")
         if configured.rstrip("/") not in {base_url(item, repo) for item in BACKENDS}:
             raise SwitchError("Video Queue is configured for a noncanonical Comfy endpoint.")
         queue_boundary()

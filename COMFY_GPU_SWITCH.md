@@ -12,13 +12,17 @@ database. The switch stores the canonical `COMFY_BASE_URL` in the Video Queue
 user service environment. A preexisting GPU selector file is used only if
 that environment has no URL.
 
-Install the boot ordering on machines with the managed Video Queue user service:
+Install the boot ordering and Intel worker descriptor limit on machines with the managed Video Queue user service:
 
 ```sh
 install -Dm644 systemd/user/video-queue.service.d/20-comfy-order.conf \
   "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/video-queue.service.d/20-comfy-order.conf"
+install -Dm644 systemd/user/comfyui-8189.service.d/30-xpu-file-limit.conf \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/comfyui-8189.service.d/30-xpu-file-limit.conf"
 systemctl --user daemon-reload
 ```
+
+The B70 worker inherits a soft limit of 65,536 open descriptors at its next start. WSL uses descriptors for shared GPU resources. To verify the effective service limits, run `systemctl --user show comfyui-8189.service -p LimitNOFILESoft -p LimitNOFILE`.
 
 At login the enabled renderer starts before Video Queue. Its HTTP listener can
 take longer to become ready. VQ checks `/system_stats` at its configured

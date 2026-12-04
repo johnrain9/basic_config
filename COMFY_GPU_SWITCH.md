@@ -12,6 +12,19 @@ database. The switch stores the canonical `COMFY_BASE_URL` in the Video Queue
 user service environment. A preexisting GPU selector file is used only if
 that environment has no URL.
 
+Install the boot ordering on machines with the managed Video Queue user service:
+
+```sh
+install -Dm644 systemd/user/video-queue.service.d/20-comfy-order.conf \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/video-queue.service.d/20-comfy-order.conf"
+systemctl --user daemon-reload
+```
+
+At login the enabled renderer starts before Video Queue. Its HTTP listener can
+take longer to become ready. VQ checks `/system_stats` at its configured
+`COMFY_BASE_URL` before dispatching Comfy work and retries while it warms up.
+The dashboard and independent executors can start during this interval.
+
 Before switching, stop any secondary Video Queue instance on port 8586 and
 quiesce direct Comfy clients. Pause the managed Video Queue worker without a
 deadline and pause global GPU admission. Wait for active work to finish and

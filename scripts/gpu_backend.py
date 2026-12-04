@@ -99,6 +99,7 @@ def profile(name, repo):
     if name == "intel":
         private = state_home() / "comfyui" / str(port)
         args.extend([
+            "--cache-ram", "12",
             "--temp-directory", str(private / "temp-parent"),
             "--user-directory", str(private / "user"),
             "--database-url", "sqlite:///" + str(private / "user" / "comfyui.db"),

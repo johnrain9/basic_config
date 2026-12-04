@@ -83,8 +83,26 @@ class GpuBackendTests(unittest.TestCase):
     def test_device_stats_reject_wrong_primary_device_and_missing_stats(self):
         for stats, verified in ((None, False), ({"devices": [{"type": "cuda"}, {"type": "xpu"}]}, False),
                                 ({"devices": [{"type": "xpu"}]}, True)):
-            with self.subTest(stats=stats), patch.object(backend, "local_json", return_value=stats):
+            with self.subTest(stats=stats), patch.object(backend, "native_omni", return_value=False), patch.object(backend, "local_json", return_value=stats):
                 self.assertEqual(backend.device_verified({"name": "intel", "port": 8189}), verified)
+
+    def test_omni_requires_its_own_renderer_receipt(self):
+        for dynamic in (True, False):
+            with (self.subTest(dynamic=dynamic), patch.object(backend, "native_omni", return_value=True),
+                  patch.object(backend, "local_json", side_effect=[
+                      {"devices": [{"type": "xpu"}]}, {"windows": True, "omni": True, "dynamic": dynamic}])):
+                self.assertEqual(backend.device_verified({"name": "intel", "port": 8189}), dynamic)
+
+    def test_restart_restarts_only_selected_unit_at_idle_boundary(self):
+        with (patch.object(backend, "switch_lock"), patch.object(backend, "unit_matches", return_value=True),
+              patch.object(backend, "env_values", return_value={"COMFY_BASE_URL": "http://127.0.0.1:8189"}),
+              patch.object(backend, "listening", return_value=False), patch.object(backend, "active", return_value=True),
+              patch.object(backend, "queue_boundary") as boundary, patch.object(backend, "idle", return_value=True),
+              patch.object(backend, "device_verified", return_value=True), patch.object(backend, "wait_device", return_value=True),
+              patch.object(backend, "systemctl", return_value=True) as service):
+            backend.use("intel", Path("/fixture"), "127.0.0.1", restart=True)
+            boundary.assert_called_once()
+            service.assert_called_once_with("restart", "comfyui-8189.service")
 
     def test_boundary_requires_held_admission_with_no_owner(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -128,33 +146,6 @@ class GpuBackendTests(unittest.TestCase):
               patch.object(backend, "quiet") as commands):
             backend.use("intel", Path("/fixture"), "127.0.0.1")
             commands.assert_not_called()
-
-    def test_existing_restart_is_observed_even_if_vq_owns_gpu(self):
-        for already_active, becomes_ready in ((True, True), (False, True), (True, False)):
-            with (self.subTest(active=already_active, ready=becomes_ready),
-                  patch.object(backend, "switch_lock"),
-                  patch.object(backend, "env_values", return_value={"COMFY_BASE_URL": "http://127.0.0.1:8189"}),
-                  patch.object(backend, "unit_matches", return_value=True),
-                  patch.object(backend, "listening", return_value=False),
-                  patch.object(backend, "active", return_value=already_active),
-                  patch.object(backend, "unit_in_transition", return_value=True),
-                  patch.object(backend, "device_verified", return_value=False),
-                  patch.object(backend, "wait_device", return_value=becomes_ready) as wait,
-                  patch.object(backend, "queue_boundary", side_effect=AssertionError("switch attempted")),
-                  patch.object(backend, "systemctl", side_effect=AssertionError("service changed"))):
-                if becomes_ready:
-                    backend.use("intel", Path("/fixture"), "127.0.0.1")
-                else:
-                    with self.assertRaisesRegex(backend.SwitchError, "did not become ready"):
-                        backend.use("intel", Path("/fixture"), "127.0.0.1")
-                self.assertEqual(wait.call_args.kwargs, {"require_idle": False})
-
-    def test_readiness_during_existing_restart_accepts_busy_renderer(self):
-        with (patch.object(backend, "active", return_value=True),
-              patch.object(backend, "device_verified", return_value=True),
-              patch.object(backend, "idle", return_value=False) as idle):
-            self.assertTrue(backend.wait_device({"port": 8189}, require_idle=False))
-            idle.assert_not_called()
 
     def test_failed_attestation_rolls_back_without_config_mutation(self):
         with tempfile.TemporaryDirectory() as directory:

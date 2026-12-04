@@ -187,13 +187,23 @@ def local_json(port, route, token=None):
         return None
 
 
+def native_omni(chosen):
+    return chosen["name"] == "intel" and (unit_path(chosen).parent /
+        "comfyui-8189.service.d/60-native-omni.conf").is_file()
+
+
 def device_verified(profile):
     stats = local_json(profile["port"], "/system_stats")
     devices = stats.get("devices") if isinstance(stats, dict) else None
     if not isinstance(devices, list) or not devices or not isinstance(devices[0], dict):
         return False
     expected = "xpu" if profile["name"] == "intel" else "cuda"
-    return devices[0].get("type") == expected
+    if devices[0].get("type") != expected:
+        return False
+    if native_omni(profile):
+        status = local_json(profile["port"], "/vq-native/status")
+        return isinstance(status, dict) and all(status.get(k) is True for k in ("windows", "omni", "dynamic"))
+    return True
 
 
 def idle(port):
@@ -292,7 +302,7 @@ def restore_file(path, contents):
         atomic_write(path, contents)
 
 
-def use(name, repo, host):
+def use(name, repo, host, *, restart=False):
     if name not in BACKENDS:
         raise SwitchError("usage: gpu intel|nvidia")
     with switch_lock():
@@ -304,6 +314,14 @@ def use(name, repo, host):
         if (configured.rstrip("/") == url and unit_matches(chosen, repo, host)
                 and not listening(old["port"])):
             running = active(chosen)
+            if restart and running:
+                queue_boundary()
+                if not device_verified(chosen) or not idle(chosen["port"]):
+                    raise SwitchError("Comfy is busy or its renderer could not be verified.")
+                if not systemctl("restart", unit(chosen)) or not wait_device(chosen, require_idle=False):
+                    raise SwitchError("Comfy restart could not be verified.")
+                print(f"Restarted and verified {name} Comfy at {url}.")
+                return
             if running and device_verified(chosen):
                 print(f"GPU backend {name} is already running at {url}.")
                 return
@@ -316,10 +334,18 @@ def use(name, repo, host):
                     return
                 raise SwitchError(f"The selected {name} Comfy service did not become ready at {url}"
                                   " within 180 seconds. Check gpu status.")
+            if listening(chosen["port"]):
+                raise SwitchError("The selected port has an unmanaged listener.")
+            if systemctl("is-failed", "--quiet", unit(chosen)):
+                systemctl("reset-failed", unit(chosen))
+            if not systemctl("start", unit(chosen)) or not wait_device(chosen, require_idle=False):
+                raise SwitchError("Could not start the selected Comfy service.")
+            print(f"Started and verified {name} Comfy at {url}.")
+            return
         if configured.rstrip("/") not in {base_url(item, repo) for item in BACKENDS}:
             raise SwitchError("Video Queue is configured for a noncanonical Comfy endpoint.")
         queue_boundary()
-        if not chosen["python"].is_file() or not probe(chosen["python"], name):
+        if not native_omni(chosen) and (not chosen["python"].is_file() or not probe(chosen["python"], name)):
             raise SwitchError(f"The {name} Python environment could not verify its GPU.")
         profiles = (old, chosen)
         serving = []
@@ -352,8 +378,11 @@ def use(name, repo, host):
                     raise SwitchError("Comfy did not stop cleanly.")
             ensure_private_dirs(chosen)
             target_attempted = True
-            if not quiet([sys.executable, str(SERVICE), "install", "--repo", str(repo),
-                          "--host", host, *comfy_args(name, repo)[0]]) or not systemctl("start", unit(chosen)):
+            if not (native_omni(chosen) and target_unit.is_file()):
+                if not quiet([sys.executable, str(SERVICE), "install", "--repo", str(repo),
+                              "--host", host, *comfy_args(name, repo)[0]]):
+                    raise SwitchError("Could not install the selected Comfy service.")
+            if not systemctl("start", unit(chosen)):
                 raise SwitchError("The target Comfy service could not start.")
             if not wait_device(chosen):
                 raise SwitchError("The target Comfy service did not verify the requested GPU.")
@@ -415,6 +444,8 @@ def status(repo):
     else:
         state = "not-installed"
     print(f"backend: {name}")
+    if native_omni(chosen):
+        print("renderer: native Windows Omni (DynamicVRAM on)")
     print(f"comfy: {url}")
     print(f"unit: {unit} {state}")
     print(f"device verified: {'yes' if device_verified(chosen) else 'no'}")
@@ -425,7 +456,7 @@ def status(repo):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["status", "url", "name", "root", "host", "comfy-args", "use"])
+    parser.add_argument("action", choices=["status", "url", "name", "root", "host", "comfy-args", "use", "restart", "logs", "events"])
     parser.add_argument("backend", nargs="?")
     parser.add_argument("--repo", type=Path, default=Path.home() / "projects" / "ComfyUI")
     parser.add_argument("--host", default=os.environ.get("COMFY_HOST"))
@@ -433,6 +464,22 @@ def main():
     repo = args.repo.expanduser()
     if args.action == "status":
         status(repo)
+    elif args.action in ("logs", "events"):
+        chosen = profile(selected(), repo)
+        if native_omni(chosen):
+            if args.action == "events":
+                return subprocess.call(["journalctl", "--user", "-u", unit(chosen),
+                                        "_COMM=systemd", "-n", "80", "--no-pager"])
+            # Resolve the Windows user of this WSL session. Never open the log on status/start.
+            local_app = subprocess.check_output(
+                ["/mnt/c/Windows/System32/cmd.exe", "/d", "/c", "echo %LOCALAPPDATA%"],
+                cwd="/mnt/c", text=True).strip()
+            local = subprocess.check_output(["wslpath", "-u", local_app], text=True).strip()
+            return subprocess.call(["tail", "-n", "80", "--", str(Path(local) / "VQ/Comfy-Omni/worker.log")])
+        return subprocess.call([sys.executable, str(SERVICE), args.action, "--port", str(chosen["port"])])
+    elif args.action == "restart":
+        name = selected()
+        use(name, repo, bind_host(name, args.host), restart=True)
     elif args.action == "url":
         print(base_url(selected(), repo))
     elif args.action == "name":

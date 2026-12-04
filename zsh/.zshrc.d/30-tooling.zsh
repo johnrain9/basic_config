@@ -6,13 +6,14 @@ comfy() {
   tooling_dir="$(dot_repo_dir basic_config)" || return 1
   backend="$(python3 "$tooling_dir/scripts/gpu_backend.py" name)" || return 1
   case "${1:-start}" in
-    start|restart)
+    start)
       python3 "$tooling_dir/scripts/gpu_backend.py" use "$backend" --repo "$comfy_dir"
       ;;
-    status|logs|events)
-      local port=8188
-      [[ "$backend" == intel ]] && port=8189
-      python3 "$tooling_dir/scripts/comfy_service.py" "$1" --port "$port"
+    restart|logs|events)
+      python3 "$tooling_dir/scripts/gpu_backend.py" "$1" --repo "$comfy_dir"
+      ;;
+    status)
+      python3 "$tooling_dir/scripts/gpu_backend.py" status --repo "$comfy_dir"
       ;;
     *)
       echo "usage: comfy [start|restart|status|logs|events]" >&2

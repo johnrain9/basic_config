@@ -147,6 +147,42 @@ class GpuBackendTests(unittest.TestCase):
             backend.use("intel", Path("/fixture"), "127.0.0.1")
             commands.assert_not_called()
 
+    def test_existing_restart_is_observed_even_if_vq_owns_gpu(self):
+        for already_active, becomes_ready in ((True, True), (False, True), (True, False)):
+            with (self.subTest(active=already_active, ready=becomes_ready),
+                  patch.object(backend, "switch_lock"),
+                  patch.object(backend, "env_values", return_value={"COMFY_BASE_URL": "http://127.0.0.1:8189"}),
+                  patch.object(backend, "unit_matches", return_value=True),
+                  patch.object(backend, "listening", return_value=False),
+                  patch.object(backend, "active", return_value=already_active),
+                  patch.object(backend, "unit_in_transition", return_value=True),
+                  patch.object(backend, "device_verified", return_value=False),
+                  patch.object(backend, "wait_device", return_value=becomes_ready) as wait,
+                  patch.object(backend, "queue_boundary", side_effect=AssertionError("switch attempted")),
+                  patch.object(backend, "systemctl", side_effect=AssertionError("service changed"))):
+                if becomes_ready:
+                    backend.use("intel", Path("/fixture"), "127.0.0.1")
+                else:
+                    with self.assertRaisesRegex(backend.SwitchError, "did not become ready"):
+                        backend.use("intel", Path("/fixture"), "127.0.0.1")
+                self.assertEqual(wait.call_args.kwargs, {"require_idle": False})
+
+    def test_readiness_during_existing_restart_accepts_busy_renderer(self):
+        with (patch.object(backend, "active", return_value=True),
+              patch.object(backend, "device_verified", return_value=True),
+              patch.object(backend, "idle", return_value=False) as idle):
+            self.assertTrue(backend.wait_device({"port": 8189}, require_idle=False))
+            idle.assert_not_called()
+
+    def test_logs_select_native_worker_without_reading_content(self):
+        with (patch.object(sys, "argv", [str(SCRIPT), "logs"]),
+              patch.object(backend, "selected", return_value="intel"),
+              patch.object(backend, "native_omni", return_value=True),
+              patch.object(subprocess, "check_output", side_effect=[r"C:\AppData", "/fixture/AppData"]),
+              patch.object(subprocess, "call", return_value=0) as tail):
+            self.assertEqual(backend.main(), 0)
+            tail.assert_called_once_with(["tail", "-n", "80", "--", "/fixture/AppData/VQ/Comfy-Omni/worker.log"])
+
     def test_failed_attestation_rolls_back_without_config_mutation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
